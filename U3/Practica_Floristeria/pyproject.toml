@@ -1,0 +1,9 @@
+[project]
+name = "floristeria"
+version = "0.1.0"
+description = "CRUD de floristería con PySide6 y MySQL (Desarrollo de interfaces, Tema 3)"
+requires-python = ">=3.12"
+dependencies = [
+    "mysql-connector-python>=9.0.0",
+    "pyside6>=6.7.0",
+]

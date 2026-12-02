@@ -1,0 +1,205 @@
+---
+title: "Práctica Tema 3: aplicación CRUD de una floristería"
+author: "Tomás Palma"
+date: "2 de diciembre de 2026"
+output:
+  pdf_document:
+    latex_engine: xelatex
+    number_sections: true
+    toc: true
+geometry: margin=2.2cm
+fontsize: 11pt
+lang: es
+colorlinks: true
+mainfont: "Arial Unicode MS"
+header-includes:
+  - \setlength{\parskip}{4pt}
+  - \usepackage{booktabs}
+  - \usepackage{float}
+  - \renewcommand{\arraystretch}{1.25}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, fig.align = "center", fig.pos = "H")
+cap <- function(nombre, ancho = "90%") knitr::include_graphics(file.path("capturas", nombre))
+```
+
+# La aplicación
+
+«La alegría de la huerta» es una aplicación de escritorio para gestionar el catálogo de una floristería. Es una práctica del Tema 3 (generación de interfaces a partir de documentos XML) y sigue el ejercicio de clase de las recetas, cambiando el tema a productos de floristería.
+
+Permite, sobre la tabla `producto` de una base de datos MySQL:
+
+- **Listar** los productos (imagen, título y categoría).
+- **Crear** un producto nuevo (título, categoría, precio, contenido e imagen).
+- **Ver** el detalle de un producto.
+- **Modificar** un producto.
+- **Borrar** un producto, pidiendo confirmación.
+- **Buscar** por título o categoría mientras se escribe.
+
+Está hecha con **Python 3.12, PySide6 (Qt) y MySQL**, y las ventanas se diseñan con **Qt Designer** (archivos `.ui`).
+
+# Proceso seguido
+
+## Diseño de las pantallas en Qt Designer
+
+Hay tres pantallas, cada una en su archivo `.ui` (XML) dentro de `interfaces/`:
+
+| Archivo | Ventana | Componentes principales |
+|---|---|---|
+| `principal.ui` | Página principal (`QMainWindow`) | `QPushButton` «Nuevo producto», `QLineEdit` de búsqueda, `QTableWidget` (imagen, título, categoría, acciones), barra de estado |
+| `formulario.ui` | Alta y modificación (`QDialog`) | `QLineEdit` título y precio, `QComboBox` categoría, `QLineEdit` + botón de carpeta para la imagen, `QPlainTextEdit` contenido, botones Crear/Editar y Cancelar |
+| `detalle.ui` | Ver producto (`QDialog`) | `QLabel` para imagen, título, categoría, precio y contenido, botón Cerrar |
+
+Los colores (verdes de la floristería) y los bordes redondeados se definen con hojas de estilo (`styleSheet`) dentro del propio `.ui`. Cada widget tiene un `objectName` descriptivo (`txtTitulo`, `btnGuardar`, `tablaProductos`...) para poder usarlo desde el código.
+
+## De XML a Python
+
+Cada `.ui` se convierte en una clase Python con la herramienta de PySide6:
+
+```bash
+uv run pyside6-uic interfaces/principal.ui  -o vista/principal_ui.py
+uv run pyside6-uic interfaces/formulario.ui -o vista/formulario_ui.py
+uv run pyside6-uic interfaces/detalle.ui    -o vista/detalle_ui.py
+```
+
+El archivo generado (`principal_ui.py`) **no se edita a mano**: si cambia el diseño se vuelve a generar. Por eso la lógica va aparte.
+
+## Estructura: modelo, vista y controlador
+
+Se mantiene la estructura de clase (MVC):
+
+```
+floristeria/
+├── main.py                       arranca la aplicación
+├── floristeria.sql               base de datos (tabla + producto de ejemplo)
+├── docker-compose.yml            MySQL listo para usar (opcional)
+├── interfaces/                   diseños .ui (XML)
+├── modelo/
+│   ├── conexion.py               conexión a MySQL
+│   └── producto.py               clase Producto: listar, insertar, modificar, borrar
+├── vista/
+│   ├── *_ui.py                   código generado por pyside6-uic
+│   └── vista_*.py                ventana que carga el diseño
+└── controlador/
+    ├── controlador_principal.py  tabla, búsqueda, botones de acciones
+    ├── controlador_formulario.py alta y modificación, validaciones
+    ├── controlador_detalle.py    ver producto
+    └── imagenes.py               copia, borra y escala imágenes
+```
+
+- **Vista**: cada `vista_*.py` es una clase muy corta que hereda de `QMainWindow` o `QDialog` y llama a `setupUi` del archivo generado.
+- **Modelo**: la clase `Producto` es la única que habla con la base de datos.
+- **Controlador**: conecta los botones (señales `clicked`, `textChanged`) con las acciones, valida los datos y actualiza la vista.
+
+## Base de datos
+
+El archivo `floristeria.sql` crea la base `floristeria` y la tabla `producto`:
+
+```sql
+CREATE TABLE IF NOT EXISTS `producto` (
+  `id_producto` int(11) NOT NULL AUTO_INCREMENT,
+  `titulo`      varchar(150) NOT NULL,
+  `categoria`   varchar(50)  NOT NULL,
+  `precio`      decimal(8,2) NOT NULL,
+  `contenido`   text         NOT NULL,
+  `imagen`      varchar(100) NOT NULL,
+  PRIMARY KEY (`id_producto`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+```
+
+Incluye un producto de ejemplo (el «Ramo de margaritas» de las capturas del enunciado). En la base de datos solo se guarda el **nombre** de la imagen; el archivo está en la carpeta `resources/`.
+
+## Acceso a datos (modelo)
+
+`ConexionDB.conectar()` abre la conexión con `mysql-connector-python` y devuelve `None` si falla (en ese caso la tabla se muestra vacía en lugar de cerrarse la aplicación). La clase `Producto` ofrece los cuatro accesos de un CRUD con **consultas parametrizadas** (`%s`), de modo que lo que escribe el usuario nunca se concatena en el SQL (evita inyección SQL):
+
+| Operación | Método | Sentencia |
+|---|---|---|
+| Seleccionar (todos / buscar) | `Producto.listar(texto)` | `SELECT ... WHERE titulo LIKE %s OR categoria LIKE %s` |
+| Seleccionar uno | `Producto.seleccionarById(id)` | `SELECT ... WHERE id_producto = %s` |
+| Insertar | `Producto.insertar(p)` | `INSERT INTO producto (...) VALUES (...)` |
+| Modificar | `Producto.modificar(p)` | `UPDATE producto SET ... WHERE id_producto = %s` |
+| Borrar | `Producto.borrar(id)` | `DELETE FROM producto WHERE id_producto = %s` |
+
+Las escrituras hacen `commit()`, y si hay un error `rollback()`. Cada método cierra su cursor y su conexión.
+
+# Funcionamiento y capturas
+
+## Página principal
+
+Al abrir la aplicación se carga la tabla desde la base de datos. Si no hay productos, la tabla está vacía; la barra de estado inferior indica cuántos productos se muestran.
+
+```{r}
+cap("01_principal_vacia.png", "85%")
+```
+
+## Crear un producto
+
+El botón «Nuevo producto» abre el formulario. La categoría se elige de una lista desplegable y la imagen con el botón de la carpeta (diálogo `QFileDialog`).
+
+```{r}
+cap("02_formulario_alta.png", "90%")
+```
+
+Antes de guardar se validan los datos: título obligatorio, categoría elegida, precio numérico y no negativo (se admite coma o punto decimal), contenido y imagen obligatorios. Si falta algo se avisa con un cuadro de mensaje y el cursor vuelve al campo con el error. Al guardar, la imagen se **copia** a `resources/` con un nombre único (para que dos productos con la misma imagen original no se pisen) y se inserta la fila en la base de datos.
+
+Cuando se ha creado el producto, aparece en la tabla con su imagen y los tres botones de acción:
+
+```{r}
+cap("03_principal_con_producto.png", "90%")
+```
+
+## Ver un producto
+
+El botón del ojo abre una ventana con la imagen, el título, la categoría, el precio y el contenido.
+
+```{r}
+cap("04_detalle.png", "75%")
+```
+
+## Modificar un producto
+
+El botón del lápiz abre el mismo formulario con los datos rellenos; el botón pasa a llamarse «Editar». Si no se elige una imagen nueva, se conserva la anterior; si se elige, se copia la nueva y se borra la antigua.
+
+```{r}
+cap("05_formulario_edicion.png", "90%")
+```
+
+## Borrar un producto
+
+El botón de la papelera pregunta «¿Seguro que deseas eliminar el producto...?» (por defecto la respuesta es «No», para evitar borrados accidentales). Si se confirma, se borra la fila y también el archivo de imagen, y la tabla se actualiza.
+
+```{r}
+cap("07_tras_borrar.png", "75%")
+```
+
+## Buscar
+
+El cuadro de búsqueda filtra la tabla **mientras se escribe** (señal `textChanged`), por título o por categoría. Con «Ram» solo queda el ramo de margaritas.
+
+```{r}
+cap("06_busqueda.png", "90%")
+```
+
+# Mejoras sobre lo mínimo pedido
+
+- **Validación completa** del formulario con avisos claros y foco en el campo erróneo.
+- **Precio** como columna `decimal(8,2)`, con coma o punto al escribirlo.
+- **Gestión de imágenes**: copia con nombre único, y borrado del archivo anterior al modificar o borrar un producto (sin archivos huérfanos); si falla la base de datos, se elimina también la copia.
+- **Consultas parametrizadas** y `rollback` ante errores.
+- **Confirmación** antes de borrar, con «No» como opción por defecto.
+- **Búsqueda en vivo** por título y categoría, y contador de resultados en la barra de estado.
+- **Docker Compose** para levantar MySQL con la base ya creada.
+
+# Cómo ejecutarla
+
+1. Arrancar MySQL e importar la base de datos. Con Docker, desde la carpeta del proyecto: `docker compose up -d` (importa `floristeria.sql` automáticamente). Sin Docker: `mysql -u root < floristeria.sql`.
+2. Si el usuario o la contraseña son distintos de `root` sin contraseña, ajustarlos en `modelo/conexion.py`.
+3. `uv sync` y después `uv run python main.py`.
+
+Las capturas de esta memoria las genera el script `capturas.py` a partir de la propia aplicación y de la base de datos, recorriendo todo el flujo (crear, ver, modificar, buscar, borrar) y comprobando cada paso con la base de datos; con `QT_QPA_PLATFORM=offscreen uv run python capturas.py`. Como se hacen sin abrir ventanas, la interfaz de las capturas no incluye la barra de título del sistema operativo.
+
+# Entrega
+
+El contenido de la carpeta es: el código de la aplicación (`main.py`, `modelo/`, `vista/`, `controlador/`, `interfaces/`), la base de datos (`floristeria.sql`) y esta memoria en PDF.

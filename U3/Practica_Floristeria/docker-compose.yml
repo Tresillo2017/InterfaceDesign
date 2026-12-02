@@ -1,0 +1,13 @@
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: floristeria-mysql
+    environment:
+      MYSQL_ALLOW_EMPTY_PASSWORD: "yes"   # usuario root sin contraseña, como en modelo/conexion.py
+    ports:
+      - "127.0.0.1:3306:3306"
+    volumes:
+      - ./floristeria.sql:/docker-entrypoint-initdb.d/floristeria.sql:ro
+      - datos:/var/lib/mysql
+volumes:
+  datos:
